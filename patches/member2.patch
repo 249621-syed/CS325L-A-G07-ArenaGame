@@ -1,0 +1,191 @@
+diff --git a/Makefile b/Makefile
+index a26f3db..e0cfbf0 100644
+--- a/Makefile
++++ b/Makefile
+@@ -146,6 +146,7 @@ UPROGS=\
+ 	$U/_usertests\
+ 	$U/_grind\
+ 	$U/_wc\
++	$U/_cputest\
+ 	$U/_zombie\
+ 	$U/_logstress\
+ 	$U/_forphan\
+diff --git a/kernel/defs.h b/kernel/defs.h
+index 0ae6896..fa0bfec 100644
+--- a/kernel/defs.h
++++ b/kernel/defs.h
+@@ -103,6 +103,7 @@ void            yield(void);
+ int             either_copyout(int user_dst, uint64 dst, void *src, uint64 len);
+ int             either_copyin(void *dst, int user_src, uint64 src, uint64 len);
+ void            procdump(void);
++int             cputimeof(int);
+ 
+ // swtch.S
+ void            swtch(struct context*, struct context*);
+diff --git a/kernel/proc.c b/kernel/proc.c
+index 31f23a3..761de7f 100644
+--- a/kernel/proc.c
++++ b/kernel/proc.c
+@@ -124,6 +124,7 @@ allocproc(void)
+ found:
+   p->pid = allocpid();
+   p->state = USED;
++  p->cputicks = 0;   // reset when the process is created
+ 
+   // Allocate a trapframe page.
+   if ((p->trapframe = (struct trapframe *)kalloc()) == 0) {
+@@ -701,3 +702,21 @@ procdump(void)
+     printk("\n");
+   }
+ }
++
++// return the CPU ticks charged to process pid, or -1 if there is no such process
++int
++cputimeof(int pid)
++{
++  struct proc *p;
++
++  for (p = proc; p < &proc[NPROC]; p++) {
++    acquire(&p->lock);
++    if (p->pid == pid && p->state != UNUSED) {
++      int t = (int)p->cputicks;
++      release(&p->lock);
++      return t;
++    }
++    release(&p->lock);
++  }
++  return -1;
++}
+diff --git a/kernel/proc.h b/kernel/proc.h
+index 5603697..48143fe 100644
+--- a/kernel/proc.h
++++ b/kernel/proc.h
+@@ -101,4 +101,5 @@ struct proc {
+   struct file *ofile[NOFILE];  // Open files
+   struct inode *cwd;           // Current directory
+   char name[16];               // Process name (debugging)
++  uint64 cputicks;             // Timer ticks charged to this process
+ };
+diff --git a/kernel/syscall.c b/kernel/syscall.c
+index 1800f20..724c7b0 100644
+--- a/kernel/syscall.c
++++ b/kernel/syscall.c
+@@ -103,6 +103,7 @@ extern uint64 sys_link(void);
+ extern uint64 sys_mkdir(void);
+ extern uint64 sys_close(void);
+ extern uint64 sys_sync(void);
++extern uint64 sys_getcputime(void);
+ 
+ // An array mapping syscall numbers from syscall.h
+ // to the function that handles the system call.
+@@ -130,6 +131,7 @@ static uint64 (*syscalls[])(void) = {
+   [SYS_mkdir]   = sys_mkdir,
+   [SYS_close]   = sys_close,
+   [SYS_sync]    = sys_sync,
++  [SYS_getcputime] = sys_getcputime,
+   // clang-format on
+ };
+ 
+diff --git a/kernel/syscall.h b/kernel/syscall.h
+index 5a4a39f..2a66231 100644
+--- a/kernel/syscall.h
++++ b/kernel/syscall.h
+@@ -21,3 +21,4 @@
+ #define SYS_mkdir  20
+ #define SYS_close  21
+ #define SYS_sync   22
++#define SYS_getcputime 24
+diff --git a/kernel/sysproc.c b/kernel/sysproc.c
+index cd25557..ca9ff79 100644
+--- a/kernel/sysproc.c
++++ b/kernel/sysproc.c
+@@ -98,6 +98,16 @@ sys_kill(void)
+   return kkill(pid);
+ }
+ 
++// return the CPU ticks used by process pid, or -1 if there is no such process
++uint64
++sys_getcputime(void)
++{
++  int pid;
++
++  argint(0, &pid);
++  return cputimeof(pid);
++}
++
+ // return how many clock tick interrupts have occurred
+ // since start.
+ uint64
+diff --git a/kernel/trap.c b/kernel/trap.c
+index 00e99bc..e135c01 100644
+--- a/kernel/trap.c
++++ b/kernel/trap.c
+@@ -166,6 +166,14 @@ kerneltrap()
+ void
+ clockintr()
+ {
++  // charge this timer tick to the process that was running
++  struct proc *p = myproc();
++  if (p != 0) {
++    acquire(&p->lock);
++    p->cputicks++;
++    release(&p->lock);
++  }
++
+   if (cpuid() == 0) {
+     acquire(&tickslock);
+     ticks++;
+diff --git a/user/cputest.c b/user/cputest.c
+new file mode 100644
+index 0000000..94cec23
+--- /dev/null
++++ b/user/cputest.c
+@@ -0,0 +1,27 @@
++// cputest: shows the CPU ticks that the timer trap counted for a process.
++#include "kernel/types.h"
++#include "kernel/stat.h"
++#include "user/user.h"
++
++int
++main(void)
++{
++  int p[2];
++  pipe(p);
++  int pid = fork();
++  if (pid == 0) {
++    volatile int x = 0;
++    for (int i = 0; i < 300000000; i++)
++      x += i;
++    write(p[1], "d", 1);
++    exit(0);
++  }
++  printf("cputest: child %d, ticks right after fork = %d\n", pid, getcputime(pid));
++  char c;
++  read(p[0], &c, 1);
++  printf("cputest: child %d, ticks after it worked  = %d\n", pid, getcputime(pid));
++  wait(0);
++  printf("cputest: parent %d, ticks = %d\n", getpid(), getcputime(getpid()));
++  printf("cputest: pid 9999 -> %d (expected -1)\n", getcputime(9999));
++  exit(0);
++}
+diff --git a/user/user.h b/user/user.h
+index 29aad59..3dfe344 100644
+--- a/user/user.h
++++ b/user/user.h
+@@ -25,6 +25,7 @@ char *sys_sbrk(int, int);
+ int pause(int);
+ int uptime(void);
+ int sync(void);
++int getcputime(int);
+ 
+ // ulib.c
+ int stat(const char *, struct stat *);
+diff --git a/user/usys.pl b/user/usys.pl
+index 4d054e8..a68b9bf 100755
+--- a/user/usys.pl
++++ b/user/usys.pl
+@@ -43,3 +43,4 @@ entry("sbrk");
+ entry("pause");
+ entry("uptime");
+ entry("sync");
++entry("getcputime");

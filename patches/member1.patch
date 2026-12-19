@@ -1,0 +1,179 @@
+diff --git a/Makefile b/Makefile
+index a26f3db..58acdeb 100644
+--- a/Makefile
++++ b/Makefile
+@@ -146,6 +146,7 @@ UPROGS=\
+ 	$U/_usertests\
+ 	$U/_grind\
+ 	$U/_wc\
++	$U/_priotest\
+ 	$U/_zombie\
+ 	$U/_logstress\
+ 	$U/_forphan\
+diff --git a/kernel/proc.c b/kernel/proc.c
+index 31f23a3..898b3d7 100644
+--- a/kernel/proc.c
++++ b/kernel/proc.c
+@@ -124,6 +124,7 @@ allocproc(void)
+ found:
+   p->pid = allocpid();
+   p->state = USED;
++  p->prio = 10;   // default priority
+ 
+   // Allocate a trapframe page.
+   if ((p->trapframe = (struct trapframe *)kalloc()) == 0) {
+@@ -441,10 +442,21 @@ scheduler(void)
+     intr_on();
+     intr_off();
+ 
++    // priority scheduling: find the highest priority among RUNNABLE
++    // processes, then run only the RUNNABLE processes that have it
++    // (round robin between equals).
++    int best = -1;
++    for (p = proc; p < &proc[NPROC]; p++) {
++      acquire(&p->lock);
++      if (p->state == RUNNABLE && p->prio > best)
++        best = p->prio;
++      release(&p->lock);
++    }
++
+     int found = 0;
+     for (p = proc; p < &proc[NPROC]; p++) {
+       acquire(&p->lock);
+-      if (p->state == RUNNABLE) {
++      if (p->state == RUNNABLE && p->prio == best) {
+         // Switch to chosen process.  It is the process's job
+         // to release its lock and then reacquire it
+         // before jumping back to us.
+diff --git a/kernel/proc.h b/kernel/proc.h
+index 5603697..f5d28fc 100644
+--- a/kernel/proc.h
++++ b/kernel/proc.h
+@@ -101,4 +101,5 @@ struct proc {
+   struct file *ofile[NOFILE];  // Open files
+   struct inode *cwd;           // Current directory
+   char name[16];               // Process name (debugging)
++  int prio;                    // Priority 0..20, bigger runs first (default 10)
+ };
+diff --git a/kernel/syscall.c b/kernel/syscall.c
+index 1800f20..faad550 100644
+--- a/kernel/syscall.c
++++ b/kernel/syscall.c
+@@ -103,6 +103,7 @@ extern uint64 sys_link(void);
+ extern uint64 sys_mkdir(void);
+ extern uint64 sys_close(void);
+ extern uint64 sys_sync(void);
++extern uint64 sys_setprio(void);
+ 
+ // An array mapping syscall numbers from syscall.h
+ // to the function that handles the system call.
+@@ -130,6 +131,7 @@ static uint64 (*syscalls[])(void) = {
+   [SYS_mkdir]   = sys_mkdir,
+   [SYS_close]   = sys_close,
+   [SYS_sync]    = sys_sync,
++  [SYS_setprio] = sys_setprio,
+   // clang-format on
+ };
+ 
+diff --git a/kernel/syscall.h b/kernel/syscall.h
+index 5a4a39f..50ebf24 100644
+--- a/kernel/syscall.h
++++ b/kernel/syscall.h
+@@ -21,3 +21,4 @@
+ #define SYS_mkdir  20
+ #define SYS_close  21
+ #define SYS_sync   22
++#define SYS_setprio 23
+diff --git a/kernel/sysproc.c b/kernel/sysproc.c
+index cd25557..a663ce7 100644
+--- a/kernel/sysproc.c
++++ b/kernel/sysproc.c
+@@ -98,6 +98,22 @@ sys_kill(void)
+   return kkill(pid);
+ }
+ 
++// set the priority of the calling process (0..20, bigger = runs first)
++uint64
++sys_setprio(void)
++{
++  int prio;
++  struct proc *p = myproc();
++
++  argint(0, &prio);
++  if (prio < 0 || prio > 20)
++    return -1;
++  acquire(&p->lock);
++  p->prio = prio;
++  release(&p->lock);
++  return 0;
++}
++
+ // return how many clock tick interrupts have occurred
+ // since start.
+ uint64
+diff --git a/user/priotest.c b/user/priotest.c
+new file mode 100644
+index 0000000..33d1068
+--- /dev/null
++++ b/user/priotest.c
+@@ -0,0 +1,39 @@
++// priotest: shows that the scheduler runs the highest priority process first.
++// Run with one CPU:  make qemu CPUS=1
++#include "kernel/types.h"
++#include "kernel/stat.h"
++#include "user/user.h"
++
++static void
++spin(void)
++{
++  volatile int x = 0;
++  for (int i = 0; i < 150000000; i++)
++    x += i;
++}
++
++int
++main(void)
++{
++  int prios[3] = {5, 10, 15};
++
++  printf("priotest: 3 children with priority 5, 10, 15\n");
++  for (int i = 0; i < 3; i++) {
++    int pid = fork();
++    if (pid == 0) {
++      if (setprio(prios[i]) < 0) {
++        printf("setprio failed\n");
++        exit(1);
++      }
++      spin();
++      printf("child with priority %d finished at tick %d\n", prios[i], uptime());
++      exit(0);
++    }
++  }
++  for (int i = 0; i < 3; i++)
++    wait(0);
++  printf("priotest: expected finish order 15, 10, 5\n");
++  if (setprio(99) < 0)
++    printf("priotest: setprio(99) rejected, as it should be\n");
++  exit(0);
++}
+diff --git a/user/user.h b/user/user.h
+index 29aad59..fd9f991 100644
+--- a/user/user.h
++++ b/user/user.h
+@@ -25,6 +25,7 @@ char *sys_sbrk(int, int);
+ int pause(int);
+ int uptime(void);
+ int sync(void);
++int setprio(int);
+ 
+ // ulib.c
+ int stat(const char *, struct stat *);
+diff --git a/user/usys.pl b/user/usys.pl
+index 4d054e8..9f3dbaa 100755
+--- a/user/usys.pl
++++ b/user/usys.pl
+@@ -43,3 +43,4 @@ entry("sbrk");
+ entry("pause");
+ entry("uptime");
+ entry("sync");
++entry("setprio");

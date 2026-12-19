@@ -1,0 +1,283 @@
+diff --git a/Makefile b/Makefile
+index a26f3db..93c6671 100644
+--- a/Makefile
++++ b/Makefile
+@@ -146,6 +146,8 @@ UPROGS=\
+ 	$U/_usertests\
+ 	$U/_grind\
+ 	$U/_wc\
++	$U/_cputest\
++	$U/_priotest\
+ 	$U/_zombie\
+ 	$U/_logstress\
+ 	$U/_forphan\
+diff --git a/kernel/defs.h b/kernel/defs.h
+index 0ae6896..fa0bfec 100644
+--- a/kernel/defs.h
++++ b/kernel/defs.h
+@@ -103,6 +103,7 @@ void            yield(void);
+ int             either_copyout(int user_dst, uint64 dst, void *src, uint64 len);
+ int             either_copyin(void *dst, int user_src, uint64 src, uint64 len);
+ void            procdump(void);
++int             cputimeof(int);
+ 
+ // swtch.S
+ void            swtch(struct context*, struct context*);
+diff --git a/kernel/proc.c b/kernel/proc.c
+index 31f23a3..3596962 100644
+--- a/kernel/proc.c
++++ b/kernel/proc.c
+@@ -124,6 +124,8 @@ allocproc(void)
+ found:
+   p->pid = allocpid();
+   p->state = USED;
++  p->cputicks = 0;   // reset when the process is created
++  p->prio = 10;   // default priority
+ 
+   // Allocate a trapframe page.
+   if ((p->trapframe = (struct trapframe *)kalloc()) == 0) {
+@@ -441,10 +443,21 @@ scheduler(void)
+     intr_on();
+     intr_off();
+ 
++    // priority scheduling: find the highest priority among RUNNABLE
++    // processes, then run only the RUNNABLE processes that have it
++    // (round robin between equals).
++    int best = -1;
++    for (p = proc; p < &proc[NPROC]; p++) {
++      acquire(&p->lock);
++      if (p->state == RUNNABLE && p->prio > best)
++        best = p->prio;
++      release(&p->lock);
++    }
++
+     int found = 0;
+     for (p = proc; p < &proc[NPROC]; p++) {
+       acquire(&p->lock);
+-      if (p->state == RUNNABLE) {
++      if (p->state == RUNNABLE && p->prio == best) {
+         // Switch to chosen process.  It is the process's job
+         // to release its lock and then reacquire it
+         // before jumping back to us.
+@@ -701,3 +714,21 @@ procdump(void)
+     printk("\n");
+   }
+ }
++
++// return the CPU ticks charged to process pid, or -1 if there is no such process
++int
++cputimeof(int pid)
++{
++  struct proc *p;
++
++  for (p = proc; p < &proc[NPROC]; p++) {
++    acquire(&p->lock);
++    if (p->pid == pid && p->state != UNUSED) {
++      int t = (int)p->cputicks;
++      release(&p->lock);
++      return t;
++    }
++    release(&p->lock);
++  }
++  return -1;
++}
+diff --git a/kernel/proc.h b/kernel/proc.h
+index 5603697..bb1e702 100644
+--- a/kernel/proc.h
++++ b/kernel/proc.h
+@@ -101,4 +101,6 @@ struct proc {
+   struct file *ofile[NOFILE];  // Open files
+   struct inode *cwd;           // Current directory
+   char name[16];               // Process name (debugging)
++  uint64 cputicks;             // Timer ticks charged to this process
++  int prio;                    // Priority 0..20, bigger runs first (default 10)
+ };
+diff --git a/kernel/syscall.c b/kernel/syscall.c
+index 1800f20..6fc8699 100644
+--- a/kernel/syscall.c
++++ b/kernel/syscall.c
+@@ -103,6 +103,8 @@ extern uint64 sys_link(void);
+ extern uint64 sys_mkdir(void);
+ extern uint64 sys_close(void);
+ extern uint64 sys_sync(void);
++extern uint64 sys_getcputime(void);
++extern uint64 sys_setprio(void);
+ 
+ // An array mapping syscall numbers from syscall.h
+ // to the function that handles the system call.
+@@ -130,6 +132,8 @@ static uint64 (*syscalls[])(void) = {
+   [SYS_mkdir]   = sys_mkdir,
+   [SYS_close]   = sys_close,
+   [SYS_sync]    = sys_sync,
++  [SYS_getcputime] = sys_getcputime,
++  [SYS_setprio] = sys_setprio,
+   // clang-format on
+ };
+ 
+diff --git a/kernel/syscall.h b/kernel/syscall.h
+index 5a4a39f..2dd9320 100644
+--- a/kernel/syscall.h
++++ b/kernel/syscall.h
+@@ -21,3 +21,5 @@
+ #define SYS_mkdir  20
+ #define SYS_close  21
+ #define SYS_sync   22
++#define SYS_getcputime 24
++#define SYS_setprio 23
+diff --git a/kernel/sysproc.c b/kernel/sysproc.c
+index cd25557..c7f3607 100644
+--- a/kernel/sysproc.c
++++ b/kernel/sysproc.c
+@@ -98,6 +98,32 @@ sys_kill(void)
+   return kkill(pid);
+ }
+ 
++// set the priority of the calling process (0..20, bigger = runs first)
++uint64
++sys_setprio(void)
++{
++  int prio;
++  struct proc *p = myproc();
++
++  argint(0, &prio);
++  if (prio < 0 || prio > 20)
++    return -1;
++  acquire(&p->lock);
++  p->prio = prio;
++  release(&p->lock);
++  return 0;
++}
++
++// return the CPU ticks used by process pid, or -1 if there is no such process
++uint64
++sys_getcputime(void)
++{
++  int pid;
++
++  argint(0, &pid);
++  return cputimeof(pid);
++}
++
+ // return how many clock tick interrupts have occurred
+ // since start.
+ uint64
+diff --git a/kernel/trap.c b/kernel/trap.c
+index 00e99bc..e135c01 100644
+--- a/kernel/trap.c
++++ b/kernel/trap.c
+@@ -166,6 +166,14 @@ kerneltrap()
+ void
+ clockintr()
+ {
++  // charge this timer tick to the process that was running
++  struct proc *p = myproc();
++  if (p != 0) {
++    acquire(&p->lock);
++    p->cputicks++;
++    release(&p->lock);
++  }
++
+   if (cpuid() == 0) {
+     acquire(&tickslock);
+     ticks++;
+diff --git a/user/cputest.c b/user/cputest.c
+new file mode 100644
+index 0000000..94cec23
+--- /dev/null
++++ b/user/cputest.c
+@@ -0,0 +1,27 @@
++// cputest: shows the CPU ticks that the timer trap counted for a process.
++#include "kernel/types.h"
++#include "kernel/stat.h"
++#include "user/user.h"
++
++int
++main(void)
++{
++  int p[2];
++  pipe(p);
++  int pid = fork();
++  if (pid == 0) {
++    volatile int x = 0;
++    for (int i = 0; i < 300000000; i++)
++      x += i;
++    write(p[1], "d", 1);
++    exit(0);
++  }
++  printf("cputest: child %d, ticks right after fork = %d\n", pid, getcputime(pid));
++  char c;
++  read(p[0], &c, 1);
++  printf("cputest: child %d, ticks after it worked  = %d\n", pid, getcputime(pid));
++  wait(0);
++  printf("cputest: parent %d, ticks = %d\n", getpid(), getcputime(getpid()));
++  printf("cputest: pid 9999 -> %d (expected -1)\n", getcputime(9999));
++  exit(0);
++}
+diff --git a/user/priotest.c b/user/priotest.c
+new file mode 100644
+index 0000000..33d1068
+--- /dev/null
++++ b/user/priotest.c
+@@ -0,0 +1,39 @@
++// priotest: shows that the scheduler runs the highest priority process first.
++// Run with one CPU:  make qemu CPUS=1
++#include "kernel/types.h"
++#include "kernel/stat.h"
++#include "user/user.h"
++
++static void
++spin(void)
++{
++  volatile int x = 0;
++  for (int i = 0; i < 150000000; i++)
++    x += i;
++}
++
++int
++main(void)
++{
++  int prios[3] = {5, 10, 15};
++
++  printf("priotest: 3 children with priority 5, 10, 15\n");
++  for (int i = 0; i < 3; i++) {
++    int pid = fork();
++    if (pid == 0) {
++      if (setprio(prios[i]) < 0) {
++        printf("setprio failed\n");
++        exit(1);
++      }
++      spin();
++      printf("child with priority %d finished at tick %d\n", prios[i], uptime());
++      exit(0);
++    }
++  }
++  for (int i = 0; i < 3; i++)
++    wait(0);
++  printf("priotest: expected finish order 15, 10, 5\n");
++  if (setprio(99) < 0)
++    printf("priotest: setprio(99) rejected, as it should be\n");
++  exit(0);
++}
+diff --git a/user/user.h b/user/user.h
+index 29aad59..5831f8c 100644
+--- a/user/user.h
++++ b/user/user.h
+@@ -25,6 +25,8 @@ char *sys_sbrk(int, int);
+ int pause(int);
+ int uptime(void);
+ int sync(void);
++int getcputime(int);
++int setprio(int);
+ 
+ // ulib.c
+ int stat(const char *, struct stat *);
+diff --git a/user/usys.pl b/user/usys.pl
+index 4d054e8..a93f623 100755
+--- a/user/usys.pl
++++ b/user/usys.pl
+@@ -43,3 +43,5 @@ entry("sbrk");
+ entry("pause");
+ entry("uptime");
+ entry("sync");
++entry("getcputime");
++entry("setprio");
