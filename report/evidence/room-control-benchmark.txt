@@ -1,0 +1,16 @@
+ROOM CONTROL PERFORMANCE EXPERIMENT
+
+Experiment: Process Group Termination vs Individual Termination
+
+Tool: bench_roomstop
+Metric: Median execution time in milliseconds
+Room counts: 1 to 8
+
+Raw measurements: graphs/roomstop.csv
+
+Result:
+Both termination methods were measured.
+Results vary with room count.
+No universal performance advantage is claimed.
+
+Status: EXECUTED

@@ -15,11 +15,15 @@ ServerTab::ServerTab(QWidget *parent) : QWidget(parent)
 {
     rooms_ = new QSpinBox; rooms_->setRange(1, MAX_ROOMS); rooms_->setValue(3);
     policy_ = new QComboBox; policy_->addItems({ "Round Robin", "Shortest Job First" });
+    mode_ = new QComboBox; mode_->addItems({ "Single Player vs AI", "Human Multiplayer" });
+    difficulty_ = new QComboBox; difficulty_->addItems({ "Easy", "Normal", "Hard" });
     start_ = new QPushButton("Start"); stop_ = new QPushButton("Stop"); stop_->setEnabled(false);
     info_ = new QLabel("server stopped");
 
     auto *top = new QHBoxLayout;
     top->addWidget(new QLabel("Rooms:")); top->addWidget(rooms_);
+    top->addWidget(new QLabel("Mode:")); top->addWidget(mode_);
+    top->addWidget(new QLabel("AI difficulty:")); top->addWidget(difficulty_);
     top->addWidget(new QLabel("Command order:")); top->addWidget(policy_);
     top->addWidget(start_); top->addWidget(stop_); top->addStretch();
 
@@ -48,6 +52,7 @@ ServerTab::ServerTab(QWidget *parent) : QWidget(parent)
     auto *lay = new QVBoxLayout(this);
     lay->addLayout(top); lay->addWidget(info_); lay->addWidget(table_); lay->addWidget(arena_, 1);
 
+    connect(mode_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int i) { difficulty_->setEnabled(i == 0); });
     connect(start_, &QPushButton::clicked, this, &ServerTab::onStart);
     connect(stop_, &QPushButton::clicked, this, &ServerTab::onStop);
     connect(policy_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [](int i) { server_set_policy(i); });
@@ -57,6 +62,8 @@ ServerTab::ServerTab(QWidget *parent) : QWidget(parent)
 
 void ServerTab::onStart()
 {
+    server_set_game_mode(mode_->currentIndex() == 0, difficulty_->currentIndex());
+    difficulty_->setEnabled(mode_->currentIndex() == 0);
     if (server_start(rooms_->value(), policy_->currentIndex()) == 0) { start_->setEnabled(false); stop_->setEnabled(true); }
     else info_->setText("could not start the server (see the console)");
 }

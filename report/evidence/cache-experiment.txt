@@ -1,0 +1,11 @@
+FIFO VS LRU CACHE EXPERIMENT
+
+Source: experiment_cache.c
+Dataset: graphs/cache.csv
+
+Result:
+LRU had fewer misses at most tested cache sizes.
+FIFO performed better at sizes 32 and 48.
+Both had equal misses at size 16.
+
+The results depend on the simulated access pattern.

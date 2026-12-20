@@ -2,6 +2,7 @@
 #include "arenawidget.h"
 #include "client.h"
 #include <QDateTime>
+#include <QApplication>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
@@ -10,7 +11,7 @@
 
 PlayerTab::PlayerTab(QWidget *parent) : QWidget(parent)
 {
-    id_ = new QSpinBox; id_->setRange(0, MAX_PLAYERS - 1); id_->setValue(0);
+    id_ = new QSpinBox; id_->setRange(0, MAX_HUMAN_PLAYERS - 1); id_->setValue(0);
     connect_ = new QPushButton("Connect"); join_ = new QPushButton("Join room"); join_->setEnabled(false);
     record_ = new QPushButton("Record"); record_->setCheckable(true); record_->setEnabled(false);
     hud_ = new QLabel("not connected"); hud_->setStyleSheet("font-weight:bold; font-size:14px;");
@@ -24,7 +25,10 @@ PlayerTab::PlayerTab(QWidget *parent) : QWidget(parent)
     auto *lay = new QVBoxLayout(this);
     lay->addLayout(top); lay->addWidget(hud_); lay->addWidget(banner_); lay->addWidget(arena_, 1);
     lay->addWidget(cache_);
-    lay->addWidget(new QLabel("Arrow keys move, Space shoots (click the arena first)."));
+    auto *help = new QLabel("HOW TO PLAY  |  Click the arena to focus  |  Arrow keys: move/aim  |  Space: fire  |  Q/E: change weapon  |  First to 5 kills wins  |  Gold +: health pickup  |  Radar: players");
+    help->setWordWrap(true);
+    help->setStyleSheet("color:#d7e5dc; background:#17251d; padding:7px; border-radius:5px; font-weight:600;");
+    lay->addWidget(help);
 
     connect(connect_, &QPushButton::clicked, this, &PlayerTab::onConnect);
     connect(join_, &QPushButton::clicked, this, [] { client_join(); });
@@ -73,8 +77,15 @@ void PlayerTab::refresh()
 
     int hp = 0, sc = 0;
     if (v.have_snap && v.in_room) {
-        for (int i = 0; i < MAX_PLAYERS; i++) if (v.snap.p[i].id == v.my_id) { hp = v.snap.p[i].health; sc = v.snap.p[i].score; }
-        hud_->setText(QString("Health %1   Score %2   Ping %3 ms   Room %4").arg(hp).arg(sc).arg(v.ping_ms).arg(v.snap.room));
+        int playersInRoom = 0;
+        for (int i = 0; i < MAX_PLAYERS; i++) {
+            if (v.snap.p[i].id >= 0) ++playersInRoom;
+            if (v.snap.p[i].id == v.my_id) { hp = v.snap.p[i].health; sc = v.snap.p[i].score; }
+        }
+        QString weapon="Pistol"; for(int i=0;i<MAX_PLAYERS;i++) if(v.snap.p[i].id==v.my_id) weapon=v.snap.p[i].weapon==1?"Rapid":v.snap.p[i].weapon==2?"Heavy":"Pistol";
+        hud_->setText(QString("HP %1/100   KILLS %2/%3   PLAYERS %4   %5   TIME %6:%7   PING %8 ms   ROOM %9")
+                          .arg(hp).arg(sc).arg(WIN_SCORE).arg(playersInRoom).arg(weapon).arg(v.snap.tick/1200,2,10,QChar('0')).arg((v.snap.tick/20)%60,2,10,QChar('0')).arg(v.ping_ms).arg(v.snap.room));
+        hud_->setStyleSheet("font-weight:800; font-size:14px; color:#e7f5ec; background:#17251d; padding:7px; border-radius:5px;");
         arena_->setSnapshot(v.snap, v.my_id);
     } else {
         hud_->setText(v.connected ? "In the lobby - waiting for a room" : "Connected - waiting for the server");
@@ -89,7 +100,7 @@ void PlayerTab::refresh()
         switch (v.last_event.type) {
         case EV_PAUSED:  t = "Room paused by the host"; break;
         case EV_RESUMED: t = "Room resumed"; bannerUntil_ = QDateTime::currentMSecsSinceEpoch() + 2000; css = "background:#2b7a2b; color:white; font-weight:bold;"; break;
-        case EV_MATCH_OVER: t = QString("Match over - winner: player %1. Back to the lobby.").arg(v.last_event.winner); break;
+        case EV_MATCH_OVER: t = QString("MATCH FINISHED - PLAYER %1 WINS!").arg(v.last_event.winner); QApplication::beep(); break;
         case EV_ENDED:  t = "Room ended by the host. Back to the lobby."; break;
         case EV_CLOSED: t = "Room closed. Back to the lobby."; break;
         }

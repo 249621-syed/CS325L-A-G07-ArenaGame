@@ -1,0 +1,18 @@
+GROUP 07 - EXTRA FEATURE TEST
+
+Feature: Room Control using Linux Process Groups
+
+1. Room Creation: PASS
+2. Independent Room Pause (SIGSTOP): PASS
+3. Independent Room Resume (SIGCONT): PASS
+4. Individual Room Termination: PASS
+5. Other Rooms Continue Running: PASS
+
+Implementation:
+setpgid()
+killpg()
+SIGSTOP
+SIGCONT
+SIGTERM
+
+Status: MANUAL FUNCTIONAL TEST PASSED

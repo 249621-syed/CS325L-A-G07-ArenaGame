@@ -17,7 +17,7 @@ private slots:
     void onStop();
     void refresh();
 private:
-    QSpinBox *rooms_; QComboBox *policy_; QPushButton *start_, *stop_;
+    QSpinBox *rooms_; QComboBox *policy_; QComboBox *mode_; QComboBox *difficulty_; QPushButton *start_, *stop_;
     QLabel *info_; QTableWidget *table_; ArenaWidget *arena_;
     QPushButton *pause_[MAX_ROOMS], *resume_[MAX_ROOMS], *end_[MAX_ROOMS];
     QTimer timer_;

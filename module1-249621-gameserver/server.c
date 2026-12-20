@@ -53,6 +53,8 @@ static int ev_head, ev_tail;
 static volatile sig_atomic_t running;
 static volatile sig_atomic_t tick_flag;
 static int policy_cfg = POLICY_RR;
+static int ai_enabled_cfg = 1;
+static int ai_difficulty_cfg = 1;
 static double avg_wait = 0;
 static int tick_rate = 0;
 static pthread_t t_input, t_game;
@@ -192,6 +194,67 @@ static void handle_reaped(void)
 /* ---------------------------------------------------------------- game rules */
 static int rnd(int n) { return rand() % n; }
 
+/* Fixed cover layout shared with the renderer: rectangular blocks are impassable. */
+static const int cover[][4] = {
+    {12, 6, 3, 7}, {25, 4, 4, 5}, {43, 7, 3, 7},
+    {8, 19, 4, 5}, {27, 21, 5, 4}, {47, 18, 4, 6},
+    {18, 13, 3, 3}, {39, 13, 3, 3}
+};
+static int blocked(int x, int y) {
+    for (unsigned i=0; i<sizeof(cover)/sizeof(cover[0]); ++i)
+        if (x>=cover[i][0] && x<cover[i][0]+cover[i][2] && y>=cover[i][1] && y<cover[i][1]+cover[i][3]) return 1;
+    return 0;
+}
+static int clear_line(int x1,int y1,int x2,int y2) {
+    if (x1!=x2 && y1!=y2) return 0;
+    int dx=(x2>x1)-(x2<x1), dy=(y2>y1)-(y2<y1);
+    for (x1+=dx,y1+=dy; x1!=x2 || y1!=y2; x1+=dx,y1+=dy) if (blocked(x1,y1)) return 0;
+    return 1;
+}
+static void spawn_bots(Room *r) {
+    if (!ai_enabled_cfg) return;
+    for (int n=0; n<AI_COUNT; ++n) {
+        int id=AI_FIRST_ID+n; PlayerState *b=&r->pl[id];
+        if (b->id >= 0) continue; /* joining humans must not reset an active bot */
+        b->id=id;
+        static const int bx[AI_COUNT]={22,34,36}, by[AI_COUNT]={15,15,20};
+        b->x=bx[n]; b->y=by[n];
+        b->health=100; b->score=0; b->dir=(n%2)?1:0; b->weapon=n%3; b->is_ai=1;
+    }
+}
+static void ai_step(Room *r) {
+    if (!ai_enabled_cfg) return;
+    int think_rate = ai_difficulty_cfg == 0 ? 8 : ai_difficulty_cfg == 1 ? 4 : 2;
+    if (r->tick % think_rate) return;
+    for (int id=AI_FIRST_ID; id<AI_FIRST_ID+AI_COUNT; ++id) {
+        PlayerState *bot=&r->pl[id]; if (bot->id<0) continue;
+        int target=-1, best=9999;
+        for (int h=0; h<MAX_HUMAN_PLAYERS; ++h) if (r->pl[h].id>=0) {
+            int d=abs(r->pl[h].x-bot->x)+abs(r->pl[h].y-bot->y);
+            if(d<best){best=d;target=h;}
+        }
+        if(target<0) continue;
+        PlayerState *t=&r->pl[target];
+        if ((bot->x==t->x || bot->y==t->y) && clear_line(bot->x,bot->y,t->x,t->y)) {
+            bot->dir=bot->x==t->x?(t->y<bot->y?0:1):(t->x<bot->x?2:3);
+            if(r->cooldown[id]==0 && (ai_difficulty_cfg == 2 || (rand()%100) < (ai_difficulty_cfg == 1 ? 68 : 38))) {
+                for(int k=0;k<MAX_BULLETS;k++) if(r->b[k].owner<0) {
+                    static const int dx[4]={0,0,-1,1},dy[4]={-1,1,0,0};
+                    r->b[k]=(BulletState){bot->x,bot->y,dx[bot->dir],dy[bot->dir],id,bot->weapon==2?40:bot->weapon==1?15:25,bot->weapon};
+                    r->cooldown[id]=(bot->weapon==1?2:bot->weapon==2?8:4) * (ai_difficulty_cfg==0?2:ai_difficulty_cfg==1?1:1); break;
+                }
+            }
+        } else {
+            int dx=(t->x>bot->x)-(t->x<bot->x),dy=(t->y>bot->y)-(t->y<bot->y);
+            int nx=bot->x,ny=bot->y;
+            if(abs(t->x-bot->x)>=abs(t->y-bot->y)) nx+=dx; else ny+=dy;
+            if(blocked(nx,ny) || nx<0 || nx>=ARENA_W || ny<0 || ny>=ARENA_H) { nx=bot->x; ny=bot->y; if(nx==bot->x) ny+=dy; if(blocked(nx,ny)) ny=bot->y; }
+            if (ai_difficulty_cfg == 2 && (rand()%4)==0) { int tx=bot->x, ty=bot->y; if (blocked(tx,ty+1)==0 && ty+1<ARENA_H) ty++; if (!blocked(tx,ty)) { nx=tx; ny=ty; } }
+            bot->x=nx;bot->y=ny;
+        }
+    }
+}
+
 static int pick_room(void)
 {
     int best = -1, bestn = 99;
@@ -211,7 +274,11 @@ static int pick_room(void)
 static void place(Room *r, int id)
 {
     PlayerState *p = &r->pl[id];
-    p->id = id; p->x = rnd(ARENA_W); p->y = rnd(ARENA_H); p->health = 100; p->dir = 3;
+    /* Spawn new players in a compact opening formation so a fresh match is immediately visible. */
+    p->id = id;
+    p->x = ARENA_W / 2 + (id % 5) - 2;
+    p->y = ARENA_H / 2 + ((id / 5) % 5) - 2;
+    p->health = 100; p->dir = 3; p->weapon = 0; p->is_ai = 0;
 }
 
 static void apply_cmd(const InputCmd *c)
@@ -219,9 +286,10 @@ static void apply_cmd(const InputCmd *c)
     int id = c->player;
     if (id < 0 || id >= MAX_PLAYERS) return;
     if (c->cmd == CMD_JOIN) {
+        if (id >= MAX_HUMAN_PLAYERS) return;
         if (player_room[id] < 0) {
             int ri = pick_room();
-            if (ri >= 0) { player_room[id] = ri; place(&rooms[ri], id); rooms[ri].pl[id].score = 0; }
+            if (ri >= 0) { player_room[id] = ri; place(&rooms[ri], id); rooms[ri].pl[id].score = 0; spawn_bots(&rooms[ri]); }
         }
         return;
     }
@@ -232,10 +300,12 @@ static void apply_cmd(const InputCmd *c)
     if (r->state != ROOM_RUNNING) return;
     PlayerState *p = &r->pl[id];
     switch (c->cmd) {
-    case CMD_UP:    if (p->y > 0) p->y--;           p->dir = 0; break;
-    case CMD_DOWN:  if (p->y < ARENA_H - 1) p->y++; p->dir = 1; break;
-    case CMD_LEFT:  if (p->x > 0) p->x--;           p->dir = 2; break;
-    case CMD_RIGHT: if (p->x < ARENA_W - 1) p->x++; p->dir = 3; break;
+    case CMD_UP:    if (p->y > 0 && !blocked(p->x,p->y-1)) p->y--; p->dir = 0; break;
+    case CMD_DOWN:  if (p->y < ARENA_H - 1 && !blocked(p->x,p->y+1)) p->y++; p->dir = 1; break;
+    case CMD_LEFT:  if (p->x > 0 && !blocked(p->x-1,p->y)) p->x--; p->dir = 2; break;
+    case CMD_RIGHT: if (p->x < ARENA_W - 1 && !blocked(p->x+1,p->y)) p->x++; p->dir = 3; break;
+    case CMD_WEAPON_NEXT: p->weapon=(p->weapon+1)%3; break;
+    case CMD_WEAPON_PREV: p->weapon=(p->weapon+2)%3; break;
     case CMD_SHOOT:
         if (r->cooldown[id] == 0) {
             static const int dx[4] = {0, 0, -1, 1}, dy[4] = {-1, 1, 0, 0};
@@ -283,17 +353,19 @@ static void step_room(int ri)
             memmove(r->pbuf, line, r->plen + 1);
         }
     }
+    /* Server-driven bots choose targets and fire; they occupy reserved IDs 24-26. */
+    ai_step(r);
     /* bullets: two cells per tick */
     for (int i = 0; i < MAX_BULLETS; i++) {
         BulletState *b = &r->b[i];
         if (b->owner < 0) continue;
         for (int step = 0; step < 2 && b->owner >= 0; step++) {
             b->x += b->dx; b->y += b->dy;
-            if (b->x < 0 || b->x >= ARENA_W || b->y < 0 || b->y >= ARENA_H) { b->owner = -1; break; }
+            if (b->x < 0 || b->x >= ARENA_W || b->y < 0 || b->y >= ARENA_H || blocked(b->x,b->y)) { b->owner = -1; break; }
             for (int k = 0; k < MAX_PLAYERS; k++) {
                 PlayerState *p = &r->pl[k];
                 if (p->id < 0 || k == b->owner || p->x != b->x || p->y != b->y) continue;
-                p->health -= 25;
+                p->health -= b->damage > 0 ? b->damage : 25;
                 int kill = p->health <= 0;
                 if (kill) {
                     if (r->pl[b->owner].id >= 0) r->pl[b->owner].score++;
@@ -450,6 +522,8 @@ static void unlink_fifos(void)
 }
 
 /* ---------------------------------------------------------------- public API */
+void server_set_game_mode(int bots_enabled, int difficulty) { ai_enabled_cfg = bots_enabled ? 1 : 0; ai_difficulty_cfg = difficulty < 0 ? 0 : difficulty > 2 ? 2 : difficulty; }
+
 int server_start(int nrooms, int policy)
 {
     if (running) return -1;

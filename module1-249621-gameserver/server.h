@@ -18,6 +18,7 @@ int  server_start(int nrooms, int policy);   /* 0 = ok */
 void server_stop(void);                      /* stops threads, kills + reaps rooms, removes FIFOs */
 void server_get_view(ServerView *v);
 void server_set_policy(int policy);
+void server_set_game_mode(int bots_enabled, int difficulty); /* 0 easy, 1 normal, 2 hard */
 int  server_room_pause(int room);
 int  server_room_resume(int room);
 int  server_room_end(int room);

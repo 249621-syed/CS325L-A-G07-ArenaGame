@@ -1,0 +1,11 @@
+ROUND ROBIN VS SJF EXPERIMENT
+
+Source: experiment_sched.c
+Dataset: graphs/sched.csv
+
+Result:
+SJF produced lower average waiting time in all eight
+tested player-count workloads.
+
+The results are specific to the simulated workload.
+They do not represent Linux CPU scheduling performance.

@@ -13,13 +13,16 @@
 #define ARENA_W      60
 #define ARENA_H      30
 #define MAX_PLAYERS  32
+#define MAX_HUMAN_PLAYERS 24
+#define AI_FIRST_ID 24
+#define AI_COUNT 3
 #define MAX_BULLETS  48
 #define MAX_POWER    6
 #define MAX_ROOMS    8
 #define WIN_SCORE    5          /* kills needed to win a match */
 #define TICK_MS      50         /* 20 ticks per second         */
 
-enum { CMD_JOIN = 1, CMD_UP, CMD_DOWN, CMD_LEFT, CMD_RIGHT, CMD_SHOOT, CMD_LEAVE };
+enum { CMD_JOIN = 1, CMD_UP, CMD_DOWN, CMD_LEFT, CMD_RIGHT, CMD_SHOOT, CMD_LEAVE, CMD_WEAPON_NEXT, CMD_WEAPON_PREV };
 typedef struct { int32_t player; int32_t cmd; } InputCmd;
 
 enum { EV_PAUSED = 1, EV_RESUMED, EV_MATCH_OVER, EV_ENDED, EV_CLOSED };
@@ -27,8 +30,8 @@ typedef struct { int32_t type; int32_t room; int32_t winner; } RoomEvent;
 
 enum { ROOM_IDLE = 0, ROOM_RUNNING, ROOM_PAUSED, ROOM_OVER };
 
-typedef struct { int32_t id, x, y, health, score, dir; } PlayerState;  /* id -1 = unused */
-typedef struct { int32_t x, y, dx, dy, owner; } BulletState;           /* owner -1 = unused */
+typedef struct { int32_t id, x, y, health, score, dir, weapon, is_ai; } PlayerState;  /* id -1 = unused */
+typedef struct { int32_t x, y, dx, dy, owner, damage, weapon; } BulletState;           /* owner -1 = unused */
 
 /* one snapshot per room per tick; smaller than PIPE_BUF so one write is atomic */
 typedef struct {

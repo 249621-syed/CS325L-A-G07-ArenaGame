@@ -98,6 +98,32 @@ sys_kill(void)
   return kkill(pid);
 }
 
+// set the priority of the calling process (0..20, bigger = runs first)
+uint64
+sys_setprio(void)
+{
+  int prio;
+  struct proc *p = myproc();
+
+  argint(0, &prio);
+  if (prio < 0 || prio > 20)
+    return -1;
+  acquire(&p->lock);
+  p->prio = prio;
+  release(&p->lock);
+  return 0;
+}
+
+// return the CPU ticks used by process pid, or -1 if there is no such process
+uint64
+sys_getcputime(void)
+{
+  int pid;
+
+  argint(0, &pid);
+  return cputimeof(pid);
+}
+
 // return how many clock tick interrupts have occurred
 // since start.
 uint64

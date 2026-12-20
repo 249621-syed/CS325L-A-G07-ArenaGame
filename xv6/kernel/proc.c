@@ -124,6 +124,8 @@ allocproc(void)
 found:
   p->pid = allocpid();
   p->state = USED;
+  p->cputicks = 0;   // reset when the process is created
+  p->prio = 10;   // default priority
 
   // Allocate a trapframe page.
   if ((p->trapframe = (struct trapframe *)kalloc()) == 0) {
@@ -441,10 +443,21 @@ scheduler(void)
     intr_on();
     intr_off();
 
+    // priority scheduling: find the highest priority among RUNNABLE
+    // processes, then run only the RUNNABLE processes that have it
+    // (round robin between equals).
+    int best = -1;
+    for (p = proc; p < &proc[NPROC]; p++) {
+      acquire(&p->lock);
+      if (p->state == RUNNABLE && p->prio > best)
+        best = p->prio;
+      release(&p->lock);
+    }
+
     int found = 0;
     for (p = proc; p < &proc[NPROC]; p++) {
       acquire(&p->lock);
-      if (p->state == RUNNABLE) {
+      if (p->state == RUNNABLE && p->prio == best) {
         // Switch to chosen process.  It is the process's job
         // to release its lock and then reacquire it
         // before jumping back to us.
@@ -700,4 +713,22 @@ procdump(void)
     printk("%d %s %s", p->pid, state, p->name);
     printk("\n");
   }
+}
+
+// return the CPU ticks charged to process pid, or -1 if there is no such process
+int
+cputimeof(int pid)
+{
+  struct proc *p;
+
+  for (p = proc; p < &proc[NPROC]; p++) {
+    acquire(&p->lock);
+    if (p->pid == pid && p->state != UNUSED) {
+      int t = (int)p->cputicks;
+      release(&p->lock);
+      return t;
+    }
+    release(&p->lock);
+  }
+  return -1;
 }

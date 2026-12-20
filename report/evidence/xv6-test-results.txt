@@ -1,0 +1,19 @@
+XV6 TEST RESULTS - GROUP 07
+
+1. Kernel Boot
+Status: PASS
+Output: xv6 kernel is booting
+Output: init: starting sh
+
+2. Priority Scheduling
+Status: PASS
+Children priorities: 5, 10, 15
+Observed completion order: 15, 10, 5
+Invalid priority 99: Rejected
+
+3. CPU Accounting
+Status: PASS
+Child initial CPU ticks: 0
+Child CPU ticks after execution: 8
+Parent CPU ticks: 1
+Invalid PID 9999: Returned -1
